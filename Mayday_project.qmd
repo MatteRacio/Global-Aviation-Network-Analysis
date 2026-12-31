@@ -1,0 +1,570 @@
+---
+title: "Global Aviation Network Analysis"
+format: pdf
+authors:
+  - name: Matteo Racioppi
+  - name: Ting Francesca Cheng
+  - name: Giulia Franceschina
+execute:
+  message: false
+  warning: false
+---
+
+# Introduction
+
+## Dataset description
+
+The analysis leverages two primary datasets sourced from the OpenFlights database, providing a comprehensive view of global air travel as of January 2012. These datasets are structured to facilitate relational analysis between airline operations and flight routes.
+
++ Airlines Database (0_airports-extended.csv): This collection contains information for operational details of airlines such as unique OpenFlights identifiers, IATA codes, Geographical area and status indicators regarding whether an airline is currently active.
+
++ Routes Database(1_routes_cleaned.csv): This dataset documents flight routes connecting the airports across all existing airlines. It provides granular details on flight paths, including the airline operator, source and destination airports, codeshare status, and the number of stops. These routes are directional, meaning flights between two airports (A-B and B-A) are listed as separate entries.
+
+# 1. Data cleaning & Creation of the graph
+
+A direct flight (0 stops) represents a physical edge between two airports so it is important to ensure the graph in order to represents actual physical flight paths rather than the logical itineraries of passengers. By including flights with stops in the edge list, we might be creating "ghost" connections which can distort our centrality metrics.
+
+In order to analyze the global aviation network we removed flight routes operated by two or fewer airlines and we constructed a directed graph, $G = (V, E)$, where $V$ represents the set of airports (nodes) and $E$ represents the set of flight routes (edges).
+
+1. Node Definition ($V$)
+Each node in our network is enriched with the geographical metadata, consisting of its IATA code, associated country, and broader geographical area.
+
+2. Edge Definition ($E$)
+The edges represent active, physical flight paths between airports.
+By using the original dataset the graph is directed, reflecting the specific origin and destination of each route and weighted by passenger volum.
+The weights are derived by mapping the flight's reported equipment to standard seat-capacity benchmarks because our dataset does not provide the absolute real-time frequency of every flight, so the passengers metric acts as an estimate of route capacity. 
+Consequently, our weighted edges represent the potential annual throughput of a route, rather than a direct count of individuals boarded.
+
+```{r, warning=FALSE}
+library(tidyverse)
+airports <- read_csv2("0_airports-extended.csv")
+routes <- read_csv("1_routes_cleaned.csv")
+
+# Removing the routes with stop != 0
+routes <- routes %>% 
+    mutate(stops = as.numeric(stops)) %>%
+    filter(stops != 1)
+
+# Creation of nodes
+nodes = routes |> transmute(id = source.airport) |> 
+    bind_rows(routes |> transmute(id = destination.apirport)) |> distinct() |> left_join(
+    airports |> select(IATA, country = Country, geographical_area = TZ),  by = c("id" = "IATA")) |> mutate(geographical_area = sub("/.*", "",geographical_area))
+nodes
+
+# Creation of edges
+edges = routes |> transmute(start_id = source.airport, end_id = destination.apirport, weight = as.numeric(passengers) ) |> 
+    summarize(.by = c(start_id,end_id), n_companies = n(), weight = sum(weight, na.rm = TRUE)) |> filter(n_companies > 2) |> arrange(desc(n_companies))
+edges
+```
+
+```{r}
+library(dplyr)
+
+correction_dictionary <- tibble(
+  id = c(
+    "TGK", "KCK", "BSO", "YSK", "PBZ", "HYD", "SQS", "DOH", "KSE", "PHB", 
+    "MLH", "CFK", "EBH", "MZW", "BNC", "KOO", "LLB", "KQT", "DEF", "GCH", 
+    "KHY", "LFM", "TNW", "CXI", "BPL", "ERL", "JIC", "EKS", "DOB", "OKL", 
+    "SXK", "YIE", "BUW", "KAZ", "MNA", "OLL", "MEU", "ULZ", "ZQZ", "ORZ", 
+    "IWK", "DCN", "MQJ", "NER", "SUK", "SBH", "BUL", "DRV", "CKX", "TBI", 
+    "ZGS", "SXI", "ZBL", "HOE", "NGK", "PWE", "OSM", "SFG", "WAE", "KCO", 
+    "NOP", "BTC", "UTS", "CBS", "HOI", "KHZ", "KXU", "RKA", "RMT", "RUR", 
+    "ABB", "GMO", "JAU", "TZL", "RCM", "BSS"
+  ),
+  country_new = c(
+    "Russia", "Russia", "Philippines", "Canada", "South Africa", "India", "Guyana", "Qatar", "Botswana", "Brazil",
+    "France", "Algeria", "Algeria", "Eritrea", "Congo (Kinshasa)", "Congo (Kinshasa)", "China", "Tajikistan", "Iran", "Iran",
+    "Iran", "Iran", "Ecuador", "Kiribati", "China", "China", "China", "Russia", "Indonesia", "Japan",
+    "Indonesia", "China", "Indonesia", "Indonesia", "Indonesia", "Congo (Brazzaville)", "Brazil", "Mongolia", "China", "Bolivia",
+    "Japan", "Australia", "Russia", "Russia", "Russia", "France", "Papua New Guinea", "Maldives", "United States", "Bahamas",
+    "Canada", "Iran", "Australia", "Laos", "Russia", "Russia", "Iraq", "Guadeloupe", "Saudi Arabia", "Turkey",
+    "Indonesia", "Sri Lanka", "Russia", "Venezuela", "French Polynesia", "French Polynesia", "French Polynesia", "French Polynesia", "French Polynesia", "French Polynesia",
+    "Nigeria", "Nigeria", "Peru", "Bosnia and Herzegovina", "Australia", "Brazil"
+  ),
+  area_new = c(
+    "Europe", "Asia", "Asia", "America", "Africa", "Asia", "America", "Asia", "Africa", "America",
+    "Europe", "Africa", "Africa", "Africa", "Africa", "Africa", "Asia", "Asia", "Asia", "Asia",
+    "Asia", "Asia", "America", "Pacific", "Asia", "Asia", "Asia", "Asia", "Asia", "Asia",
+    "Asia", "Asia", "Asia", "Asia", "Asia", "Africa", "America", "Asia", "Asia", "America",
+    "Asia", "Australia", "Asia", "Asia", "Asia", "America", "Pacific", "Asia", "America", "America",
+    "America", "Asia", "Australia", "Asia", "Asia", "Asia", "Asia", "America", "Asia", "Europe",
+    "Asia", "Asia", "Europe", "America", "Pacific", "Pacific", "Pacific", "Pacific", "Pacific", "Pacific",
+    "Africa", "Africa", "America", "Europe", "Australia", "America"
+  )
+)
+
+nodes <- nodes |> 
+  left_join(correction_dictionary, by = "id") |> 
+  mutate(
+    country = coalesce(country_new, country),
+    geographical_area = coalesce(area_new, geographical_area)
+  ) |> 
+  select(-country_new, -area_new)
+  nodes |> 
+  count(geographical_area, sort = TRUE)
+```
+
+```{r}
+library(igraph)
+filtered_nodes = nodes %>% 
+  filter(id %in% c(edges$start_id, edges$end_id))
+g_start = graph_from_data_frame(edges, directed = TRUE, vertices = filtered_nodes)
+```
+
+# 2. Network Topology and Giant Component
+
+```{r}
+dyad_census(g_start)
+reciprocity(g_start)
+```
+
+The Dyad Census classifies all possible pairs of nodes in our network into three states:
+
++ Mut (Mutual): A bi-directional connection ($A \leftrightarrow B$). It suggests that the vast majority of our network's connections are stable, two-way corridors in 3121 pair of nodes.
++ Asym (Asymmetric): A one-way connection ($A \to B$ only). It indicates that while rare, there are instances where an airline flies from A to B, but not back again in 271 pairs.
++ Null: 486163 Pairs with no connection. The high number is standard for any large-scale network, as most airports are not directly linked to most other airports.
+
+The reciprocity measures the proportion of mutual connections (edges that go in both directions) relative to the total number of edges: $~96%$, which proves that the network is highly balanced and symmetric.
+
+## Trasformation in undirected graph
+
+```{r}
+g_start <- as_undirected(
+  g_start, 
+  mode = "collapse",               
+  edge.attr.comb = "sum"          
+)
+
+is_directed(g_start)      
+```
+
+```{r}
+vcount(g_start)
+ecount(g_start)
+```
+
+## Components & connectivity
+```{r}
+plot(g_start)
+decompose(g_start) |>
+  map_dbl(vcount) |> table()
+```
+
+The presence of isolated fragments (mini-networks of 2–5 airports) highlights the periphery of the aviation system. These fragments likely represent niche or isolated markets that operate independently of the primary global network backbones. The existence of these fragments, relative to the giant component, illustrates the divide between integrated global hubs and isolated regional air service markets.
+
+There is 1 massive single network containing 968 airports -> the "giant component".
+The few isolated fragments completely disconnected from the rest of the world are:
+
++ 5 mini-networks made up of only 2 airports (likely remote city pairs that only shuttle back and forth between each other).
++ 1 network of 3 airports.
++ 1 network of 4 airports.
++ 1 network of 5 airports.
+
+Thus we remove the isolated fragments:
+
+```{r}
+library(igraph)
+comp <- igraph::components(g_start)
+giant_id <- which.max(comp$csize)
+g <- induced_subgraph(g_start, V(g_start)[comp$membership == giant_id])
+vcount(g) 
+```
+
+Now, let's extract exactly which airports are and their degree in the original graph. The result shows that there are very small regional airports or decommissioned routes forming isolated pairs.
+The maximum degree within this excluded set is 3, with the majority of nodes possessing a degree of 1. This confirms that these airports are serving localized demand without integration into the global transit fabric. By pruning these 22 nodes, we effectively remove the 'network noise',composed of isolated pairs and small regional clusters, thereby allowing our analysis to focus exclusively on the Giant Component, which comprises the operational backbone of the global aviation industry.
+
+```{r}
+library(dplyr)
+giant_id <- which.max(comp$csize)
+removed_nodes <- V(g_start)[comp$membership != giant_id]
+removed_degrees <- igraph::degree(g_start, v = removed_nodes)
+removed <- data.frame(
+  Airport_ID = names(removed_nodes), 
+  Degree = removed_degrees
+) 
+
+print(removed)
+print(max(removed[2]))
+```
+
+```{r}
+library(igraph)
+set.seed(42) 
+layout <- layout_with_fr(g, niter=1000) 
+
+plot(g, 
+     layout = layout,
+     vertex.size = 3,                  
+     vertex.label = NA,               
+     vertex.color = "orange",         
+     vertex.frame.color = "darkred",  
+     
+     edge.width = 0.5,                
+     edge.color = adjustcolor("grey50"), 
+     edge.arrow.size = 0.1,            
+     main = "Global Airport Network - Giant Component"
+)
+```
+
+
+# 3. Descriptive Analysis
+
+## Degree vs Strength
+
+```{r}
+degree = igraph::degree(g)
+hist(degree) 
+```
+
+```{r}
+strength = igraph::strength(g)
+hist(strength)
+```
+
+These histograms provide a visualization of our network’s "Scale-Free" architecture, revealing a system characterized by extreme heterogeneity. Both the degree and strength distributions are heavily right-skewed, exhibiting a "long tail" that confirms the presence of a vast majority of low-connectivity peripheral nodes. The striking visual similarity between these two plots indicates that in our aviation network, connectivity (the number of routes) and capacity (the volume of passengers) are perfectly correlated; airports that serve more destinations are, by nature, those that handle the highest total passenger volumes.
+
+```{r}
+plot(x = degree, y = strength, pch = 18,         
+     col = "orange")
+top_n <- 12
+top_indices <- order(strength, decreasing = TRUE)[1:top_n]
+text(x = degree[top_indices], 
+     y = strength[top_indices], 
+     labels = V(g)$name[top_indices], 
+     pos = 1,       
+     cex = 0.5,     
+     col = "#000000")
+abline(lm(strength ~ degree), col="black")
+```
+
+At Top-Right (Mega-Hubs): these airports have both high degree and high strength. They are the Global Gateways (e.g. ATL, LHR, FRA, CDG). 
+They are essential for the network's stability; if one of these points were removed, the network's overall connectivity would plummet.
+The Degree-Strength plot reveals the strategic diversity of the global aviation infrastructure. While a positive correlation exists between the number of routes (degree) and passenger capacity (strength), the dispersion of nodes identifies distinct operational archetypes. 
+
+We observe 'Global Mega-Hubs' functioning as primary conduits for international traffic, alongside 'High-Efficiency Gateways' that prioritize high-volume transit on a focused number of corridors.
+As mentioned before, abline(lm(strength ~ degree), col="black") will give the reader a visual benchmark of the "average" airport behavior.
+This plot reveals a strong, primarily linear relationship between an airport's connectivity and its total passenger capacity, confirming that route diversification is the primary driver of throughput for the majority of the network. 
+
+
+# 4. Preferential attachment model
+
+```{r, warning=FALSE}
+power <- 1.2
+degree_dist <- function (g) {
+  fd <- igraph::degree(g) |> table() |> unclass()
+  fd <- fd / sum(fd)
+  d <- as.integer(names(fd))
+  list(d = d, fd = as.numeric(fd))
+}
+with(degree_dist(g),plot(log(d),log(fd)))
+
+dd <- degree_dist(g)
+(m0 <- lm(log(fd)~log(d), data = dd))
+(m1 <- glm(fd~log(d), family = poisson(link="log"), data = dd))
+abline(m0,col="red") 
+abline(m1,col="blue")
+```
+
+The provided scatter plot visualizes the degree distribution of the airport network on a logarithmic scale, where the linear trend forms the classic mathematical signature of a scale-free network driven by preferential attachment. 
+The red and blue lines represent two different statistical approaches, an Ordinary Least Squares (OLS) regression and a Poisson Generalized Linear Model (GLM), respectively used to estimate the slope of this distribution. Between the two, the blue line (Poisson GLM) provides a statistically superior and more rigorous fit. While the red OLS line is a common quick approximation, taking the logarithm of count frequencies distorts the error structure and gives disproportionate mathematical weight to the highly variable, noisy data points in the right tail. 
+Overall, the plot shows that connectivity follows a Power-Law distribution, driven by the Preferential Attack mechanism, in which large hubs monopolize new connections to the detriment of smaller airports.
+
+# 5. Centrality 
+
+```{r}
+diameter(g,weights=NA)
+```
+
+In network theory, the diameter represents the longest shortest path. A result of 11 means that, in the worst-case scenario, we need to take 11 flights to get from the most isolated airport in our giant component to the one furthest away from it. For a network of nearly 1,000 nodes, a diameter of 11 is relatively low. This indicates that the network is highly efficient. It confirms that the global aviation system provides a compact "connectivity fabric" where any part of the world is reachable from any other part within a limited number of connections.
+
+```{r}
+mean_distance(g, directed = is_directed(g), unconnected = TRUE, weights = NA)
+```
+
+In a network of 968 nodes, being able to reach any other node in fewer than 4 flights on average is an indicator of a highly optimized transport system. It confirms that the network is designed for efficiency, minimizing transit time and structural complexity.
+
+```{r}
+library(igraph)
+library(tidyverse)
+
+airports_degrees = igraph::degree(g) 
+is_directed <- is_directed(g)
+df_centrality <- data.frame(
+  Airport = V(g)$name,             
+  Degree = airports_degrees,
+  
+  Betweenness = igraph::betweenness(g, directed = is_directed, normalized = TRUE),
+  
+  Closeness = igraph::closeness(g, normalized = TRUE),
+  
+  Eigenvector = igraph::eigen_centrality(g, directed = is_directed)$vector
+)
+
+top_degree <- df_centrality %>% arrange(desc(Degree)) %>% head(5)
+
+top_betweenness <- df_centrality %>% arrange(desc(Betweenness)) %>% head(5)
+
+top_closeness <- df_centrality %>% arrange(desc(Closeness)) %>% head(5)
+
+top_eigenvector <- df_centrality %>% arrange(desc(Eigenvector)) %>% head(5)
+
+print("--- TOP AIRPORTS BY DEGREE (VOLUME) ---")
+print(top_degree[, c("Airport", "Degree")])
+```
+
+The Degree Centrality is the raw count of unique non-stop connection (destinations) linked to an airport.
+
+The Degree Centrality analysis highlights the primary structural hubs driving global air traffic. Atlanta (ATL, 167 direct connections) heavily dominates the ranking, followed by Chicago (ORD, 95). The strong presence of US airports stems from the highly interconnected North American market, fueled by intense domestic competition and extensive Hub-and-Spoke consolidation.
+In contrast, London Heathrow (LHR, 86) and Beijing Capital (PEK, 79) play fundamentally different topological roles. While US hubs act primarily as centralized domestic funnels, LHR and PEK function as vital international crossroads. LHR serves as an indispensable intercontinental bridge despite severe capacity limits, while PEK operates as the primary strategic gateway connecting the booming Asian market to global traffic flows.
+
+```{r}
+print("--- TOP AIRPORTS BY BETWEENNESS (STRATEGIC HUBS) ---")
+print(top_betweenness[, c("Airport", "Betweenness")])
+```
+
+The betweenness centrality summarises the extend to which a vertex is "between" other vertices with respect to travel along the shortest path across network. 
+
+The Betweenness Centrality analysis shifts the focus from sheer flight volume to structural importance, led by Toronto (YYZ) and Brussels (BRU). Rather than simply aggregating domestic traffic, these airports act as critical intercontinental bridges connecting major geographic clusters. Similarly, Singapore (SIN) emerges as an indispensable geographic crossroads linking Europe and Asia with Australasia. Conversely, high-volume US hubs like Atlanta and Chicago—which dominate in direct connections—drop in this ranking. This illustrates a key network principle: immense domestic volume does not equate to global bridging power. While US hubs act as massive regional aggregators, it is the strategic connectors like YYZ, BRU, and SIN that serve as the true linchpins holding the global network together.
+
+```{r}
+print("--- TOP AIRPORTS BY CLOSENESS (OPERATIONAL PROXIMITY) ---")
+print(top_degree[, c("Airport", "Closeness")])
+```
+
+The closeness centrality quantifies vertex "importance" inversely with average distance to other vertices in the network
+
+The Closeness Centrality analysis reveals a remarkably tight cluster of values among the top airports, illustrating the "small-world" nature of the global aviation network. While US mega-hubs like Atlanta (ATL), Chicago (ORD), and Los Angeles (LAX) top the ranking due to their massive domestic interconnectivity, their lead in overall global reachability is minimal. This proves that immense flight volume (Degree) yields only a fractional advantage in efficiency. International anchors like London Heathrow (LHR) and Beijing Capital (PEK) achieve nearly identical closeness scores despite having far fewer direct connections. Their high efficiency is driven by highly strategic, intercontinental links to other massive hubs, demonstrating that optimized network positioning is just as effective as sheer domestic aggregation for reaching the rest of the globe.
+
+```{r}
+print("--- TOP AIRPORTS BY EIGENVECTOR (GLOBAL INFLUENCE) ---")
+print(top_eigenvector[, c("Airport", "Eigenvector")])
+```
+
+The eigenvector centrality is a recursive metric where a node’s importance is determined by the importance of the nodes to which it is connected.
+
+The Eigenvector Centrality analysis shifts the paradigm from connection quantity to connection quality, measuring an airport's integration into the network's elite core. London Heathrow (LHR) achieves absolute supremacy (score: 1.0) because its routes are heavily concentrated on other major global hubs, forming the backbone of premium intercontinental corridors. The prominence of gateways like Los Angeles (LAX), New York (JFK), and Tokyo Narita (NRT) further proves that structural influence is tied to global "Alpha" cities. Conversely, Atlanta (ATL) drops from first in raw volume to fifth in influence. This perfectly illustrates a key network principle: while ATL connects to a vast number of destinations, many are small domestic nodes with low centrality, proving that massive regional aggregation (quantity) does not equate to elite global integration (quality).
+
+## Strength vs Closeness Plot
+
+```{r}
+library(dplyr)
+library(ggplot2)
+library(ggrepel)
+cl = igraph::closeness(g)
+s = igraph::strength(g)
+
+df_plot <- tibble(
+  airport = V(g)$name, 
+  strength =log(s), 
+  closeness = log(cl), 
+  geographical_area = V(g)$geographical_area)
+
+top_and_bottom_nodes <- bind_rows(
+  df_plot %>% slice_max(order_by = closeness, n = 15),
+  df_plot %>% slice_min(order_by = closeness, n = 5))
+
+ggplot(df_plot, aes(x = strength, y = 
+  closeness, color = geographical_area)) + 
+  geom_point(alpha = 0.6, size = 2) + 
+  geom_label_repel(
+    data = top_and_bottom_nodes,
+    aes(label = airport),
+    size = 3.5,
+    fontface = "bold",
+    box.padding = 0.5,     
+    max.overlaps = Inf,    
+    show.legend = FALSE) +
+  
+  theme_minimal() +
+  labs(
+    title = "Airport Centrality: Strength vs. Closeness",
+    x = "Log(Strength)",
+    y = "Log(Closeness)",
+    color = "Geographical Area")
+```
+
+At the top-right, the Elite Core is almost entirely monopolized by American (gold) and European (blue) mega-hubs (e.g., ATL, LHR, FRA, CDG). These nodes process massive passenger volumes (High Strength) while maintaining optimal global efficiency (High Closeness), proving that in the transatlantic market, moving millions of passengers guarantees absolute network centrality. Furthermore, the European cluster demonstrates an exceptional geographic advantage: even its smaller regional airports maintain extraordinarily high closeness scores, highlighting the extreme density and deep integration of the European continent.
+Conversely, the Isolated Periphery at the very bottom represents the extreme topological edges of the network. Outliers such as MLE (Indian Ocean) or SSG and CKY (Africa) suffer from a severe "double penalty." Not only do they process structurally lower passenger volumes, but their geographic isolation dictates a profound topological disadvantage. Passengers departing from these regions require significantly more layovers to access the global core, highlighting a clear inequality in global aviation accessibility compared to the highly integrated Euro-American monopolies.
+
+```{r}
+plot_weighted_ego <- function(airport_sigla) {
+  
+  if (!(airport_sigla %in% V(g)$name)) {
+    stop("Errore: Aeroporto non trovato nel network. Verifica la sigla (es. 'ATL').")
+  }
+  
+  ego_graph <- make_ego_graph(g, order = 1, nodes = airport_sigla)[[1]]
+  
+  nodes_colours <- rep("lightblue", vcount(ego_graph))
+  
+  nodes_colours[V(ego_graph)$name == airport_sigla] <- "red"
+  
+  plot(ego_graph, 
+       vertex.color = nodes_colours, 
+       vertex.size = 5,
+       edge.arrow.size = 0.1,
+       vertex.label = NA,
+       main = paste("Ego-Network of the airport:", airport_sigla))
+}
+
+plot_weighted_ego("ATL")
+plot_weighted_ego("PEK") 
+plot_weighted_ego("LHR") 
+```
+
+These three ego-networks provide a clear visual comparison of distinct global aviation business models:
+The Domestic Aggregator (ATL): A massive "star" topology. Atlanta connects to countless peripheral nodes (spokes) that rarely interact with each other, visually proving its role as the ultimate high-volume domestic funnel (High Degree Centrality).
+The Hybrid Gateway (PEK): Beijing displays a fascinating dual structure. It features a densely interconnected cluster on one side (representing the deeply integrated Asian market) and long, independent radial spokes on the other (intercontinental routes). It acts as the structural bridge between regional density and global reach.
+The Elite Web (LHR): London Heathrow forms a tight "clique." While it has visibly fewer raw connections than ATL, its neighbors frequently connect directly to one another. This perfectly visualizes its supreme Eigenvector Centrality: a network built almost entirely on high-prestige, deeply interconnected global hubs.
+
+# 6. Network Robustness and Vulnerability
+
+```{r}
+vertex_connectivity(g)
+edge_connectivity(g)
+```
+
+The baseline robustness assessment yields a critical topological insight: Vertex Connectivity = 1 and Edge Connectivity = 1.
+In network theory, this proves the existence of at least one Single Point of Failure, meaning the removal of just one airport or one route mathematically disconnects the network. However, within a Core-Periphery structure, this does not imply that shutting down a mega-hub like Atlanta or London Heathrow splits the world in half. Instead, it highlights the vulnerability of extreme peripheral nodes.
+Certain regional airports or linear chains (like the isolated purple cluster identified in the community detection section) are tied to the global network by a single, unique gateway. If that specific gateway or its lone route fails, that peripheral airport becomes completely isolated, dictating the overall connectivity baseline of the entire global system.
+
+```{r}
+g_cv = articulation_points(g)
+length(g_cv)
+length(g_cv) / vcount(g)
+```
+
+In network theory, an Articulation Point is a node that, if removed it would "break" a piece of the network off from the Giant Component.
+
+The algorithm identifies 155 articulation points, meaning that 16% of all airports in the global network act as critical bottlenecks. If any single one of these 155 airports is shut down, a portion of the world becomes immediately isolated.
+
+It is fundamental to interpret this high percentage through our data filtering criteria. Because this dataset only includes routes operated by more than 2 airlines, many secondary or low-frequency flights were removed during preprocessing. In reality, some of these 155 airports might possess alternative, minor connections that prevent absolute isolation. However, for the scope of this analysis, they represent critical bottlenecks for high-capacity, competitive commercial traffic.
+
+```{r}
+ap_names <- V(g)$name[articulation_points(g)]
+
+ap_closeness <- closeness(g, normalized = TRUE)[articulation_points(g)]
+
+df_ap <- data.frame(
+  Airport = ap_names,
+  Closeness = ap_closeness
+)
+
+df_ap <- df_ap[order(-df_ap$Closeness), ]
+
+head(df_ap, 5)
+```
+
+```{r}
+V(g)$color <- "lightblue"
+V(g)$color[articulation_points(g)] <- "red"
+
+plot(g, vertex.size = 3, vertex.label = NA, 
+     main = "Network Bottlenecks (Red = Articulation Points)")
+```
+
+The network plot maps two distinct types of articulation points (in red). While the peripheral red dots on the outer branches represent local gateways to isolated cities, the dense cluster of red dots embedded directly within the dark blue center of the graph represents the systemic choke points of global trade.
+
+The data reveals that the articulation points with the absolute highest Closeness Centrality are global giants: YYZ (Toronto), FRA (Frankfurt), JFK (New York), and ATL (Atlanta). This indicates that the airports responsible for holding the network together mathematically are also the ones that sit at the shortest average distance from all other destinations in the world.
+
+# 7. ERGM (Exponential Random Graph Models)
+
+## HOMOPHILY: Do ties occur more frequently between nodes in the same geographical area?
+
+### FIRST MODEL
+
+```{r}
+library(statnet)
+library(intergraph) 
+
+net_airports <- asNetwork(g)
+H_model_ergm <- ergm(net_airports ~ edges + nodematch("geographical_area"))
+summary(H_model_ergm)
+```
+
+The model's results offer an extremely clear and statistically significant view of the structure of the global airport network analyzed. 
+By evaluating maximum likelihood estimates, the model calculates the probability of a route forming based on the network's underlying density and the tendency of nodes to connect with other similar nodes, a characteristic represented in this case by their specific geographic location. The results are extremely robust, as demonstrated by the p-values close to zero. This level of significance confirms that the variables included in the model are fundamental and not random parameters for explaining the existence of a direct flight between two international airports.
+
+Starting from the underlying parameter related to the edges, we observe a strongly negative estimate equal to -6.45377. 
+This data shows that, taking two absolutely random airports in different regions of the world, the baseline probability of them sharing a direct flight is close to zero, confirming that our aviation networks is intrinsically sparse.
+
+The estimated coefficient for the nodematch is positive, equal to 2.66, and is also highly statistically significant. This data provides definitive mathematical proof that strong geographic homophily governs the entire global aviation system. The positive coefficient means that two airports located within the exact same geographic region are exponentially more likely to be connected to each other than two airports located on different continents.
+
+### SECOND MODEL
+
+```{r, warning=FALSE}
+library(statnet)
+library(intergraph) 
+
+net_airports <- asNetwork(g)
+H_model_ergm_diff <- ergm(net_airports ~ edges + nodematch("geographical_area", diff = TRUE))
+summary(H_model_ergm_diff)
+```
+
+The foundational parameter of the model, the edges term, shows a highly significant negative estimate of -6.45377. As for the previous model, this large negative value confirms that the global airport network is inherently sparse. This means that the baseline probability of any two random airports being connected by a direct flight, purely by chance and independent of any node attributes, is extremely low.
+
+Moving to the core of the analysis, the inclusion of the differential nodematch term reveals compelling insights into the regional clustering of the aviation network. Every single geographical area exhibits a positive and highly significant coefficient, that means that across the globe, airports have a strong, statistically significant preference for connecting with other airports within their own specific geographical region rather than forming inter-regional links.
+
+However, the intensity of this internal clustering varies substantially across different parts of the world. The strongest tendency for localized connectivity is found in the Indian region, which boasts the highest coefficient of 4.66201. This number tells us that the probability of a flight path between two airports is 105 (e^4.66) times higher if both airports are located within the Indian region, compared to the baseline probability of any two airports in the world being connected to each other.
+Compared to the Americas region, which has the lowest coefficient in the model (e^2.37 = 10.70), indicating a network that acts as a bridge to the outside world, with many intercontinental flights balancing the domestic ones, the Indian network functions almost like a gigantic microcosm unto itself.
+
+### COMPARISON
+
+```{r}
+anova <- anova(H_model_ergm, H_model_ergm_diff)
+print(anova)
+```
+
+The provided output displays an Analysis of Deviance table, effectively functioning as a Likelihood Ratio Test to compare two nested Exponential Random Graph Models. This statistical procedure evaluates whether the increased complexity of the second model provides a mathematically justifiable improvement in explaining the structure of the global airport network.
+
+The Null model assumes completely random connections (initial deviance: 648,825). Model 1 introduces network sparsity and uniform geographical homophily, which drastically reduces deviance to 35,276 (p < 2.2e-16) and proves a strong overall preference for intra-regional flights rather than random global ties.
+
+The critical transition is to Model 2, which applies differential homophily to assign distinct coefficients to each region. Consuming 7 additional degrees of freedom, Model 2 further reduces the deviance by 505 (final residual deviance: 34,771). The highly significant p-value (p < 2.2e-16) decisively proves that regional routing tendencies are not uniform. Acknowledging these unique regional behaviors (like insular vs. globally integrated networks) significantly improves accuracy, making Model 2 the definitively superior representation.
+
+
+## PRINCIPAL EFFECT: Do nodes in a specific geographical area have more absolute ties than others?
+
+```{r}
+library(statnet)
+library(intergraph) 
+
+net_airports <- asNetwork(g)
+PE_model_ergm <- ergm(net_airports ~ edges + nodefactor("geographical_area"))
+summary(PE_model_ergm)
+```
+
+The fitted model analyzes the structural dynamics of an airport network, specifically investigating how an airport's geographical location influences its overall tendency to form flight connections. The model includes a structural baseline term for overall network density, represented by the edges term, alongside the nodefactor term, which measures the main effect or "popularity" of the different categorical levels of the geographical area. 
+
+The highly significant and strongly negative estimate for the edges term, sitting at -6.27, indicates (as before) that the overall network is remarkably sparse. 
+
+Moving to the geographical areas, the coefficients indicate the change in the log-odds of a tie existing if it involves an airport from that specific region compared to the baseline (Africa). Europe stands out as the dominant hub with the largest positive and highly significant coefficient of approximately 1.059. This signifies that European airports are the most actively connected nodes in this network, possessing a substantially higher propensity to maintain flight routes than the baseline region. 
+Following Europe, the Atlantic (0.866), Asia (0.749), and America (0.535) regions also display strong, highly significant positive effects, confirming that airports located there are also highly active. Australia shows a positive effect as well (0.251), although at a slightly lower threshold of statistical significance.
+The Indian region presents a significant negative estimate of -0.715, demonstrating that airports in this specific geographical area are notably less active and maintain fewer overall connections compared to the baseline. 
+The estimate for the Pacific region is close to zero (0.011) and statistically non-significant, meaning the model finds no robust evidence to suggest that the activity level of Pacific airports differs meaningfully from that of the baseline category. 
+
+Overall, this nodefactor analysis successfully captures the distinct regional inequalities in airport connectivity, highlighting a clear concentration of flight routes centered around European, Asian, and American hubs.
+
+
+## DEGREE: Are airports of similar size more likely to connect with each other?
+```{r}
+degrees <- igraph::degree(g)
+V(g)$degree_cat <- as.character(cut(degrees, 
+                                breaks = c(0, 5, 20, Inf), 
+                                labels = c("Small", "Medium", "Hub")))
+table(V(g)$degree_cat)
+net_airports <- asNetwork(g)
+D_model_ergm <- ergm(net_airports ~ edges + nodematch("degree_cat", diff = TRUE))
+summary(D_model_ergm)
+```
+
+It is crucial to establish that the highly uneven population sizes of our classes (696 Small airports, 186 Medium, and only 86 Hubs) do not compromise or invalidate the statistical analysis in any way. In fact, this imbalance accurately reflects the scale-free topology of real-world networks. ERGMs are specifically designed to handle this by calculating the probability of tie formation relative to the total possible ties within each specific subgroup, rather than relying on absolute raw counts. Therefore, this skewed distribution is a methodological strength that mirrors reality, not a statistical flaw.
+
+Moving to the Maximum Likelihood Results, the baseline edges parameter shows a highly significant negative estimate of -4.52574, reconfirming that the global flight network is inherently sparse and that purely random connections are extremely rare. The true structural insights emerge from the degree terms. 
+
+The coefficient for the Hub category is strongly positive at 3.23260 and highly significant. This demonstrates that hubs have an overwhelming preference for connecting with other hubs, effectively forming a dense, highly integrated global backbone. 
+
+The Medium category also displays a positive, albeit much weaker, coefficient of 0.40567, indicating a slight but significant tendency for mid-sized airports to establish regional routes among themselves.
+
+However, the most revealing metric is the coefficient for the Small category, which is fiercely negative at -3.10772 and statistically significant at the highest level. This proves that small regional airports actively avoid connecting with other small airports; the mathematical probability of a direct flight between two low-degree nodes is actively suppressed by the network's structure. Instead, these peripheral nodes are heavily dependent on linking outward to higher-degree nodes to access the broader world. 
+
+Finally, the model achieves a staggering reduction from a Null Deviance of 648,825 down to a Residual Deviance of 32,975. This massive drop proves that categorizing airports by their degree capacity and analyzing their distinct mixing behaviors successfully captures one of the most fundamental driving forces of the global aviation network.
